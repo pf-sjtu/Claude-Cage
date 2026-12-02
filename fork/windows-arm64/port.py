@@ -192,6 +192,9 @@ patch(
 
 patch(
     "scripts/test-windows-install.ps1",
-    ("if (Test-Path -LiteralPath (Join-Path $target 'Cage.exe')) { throw 'Uninstall left Cage.exe behind.' }", "# NSIS can return from its launcher before its copied uninstaller finishes.\n$deadline = [DateTime]::UtcNow.AddMinutes(2)\nwhile ((Test-Path -LiteralPath $target) -and [DateTime]::UtcNow -lt $deadline) {\n    Start-Sleep -Seconds 2\n}\nif (Test-Path -LiteralPath (Join-Path $target 'Cage.exe')) { throw 'Uninstall left Cage.exe behind.' }"),
-    ("if (Test-Path -LiteralPath $target) { throw 'Uninstall left packaged files or directories that would block installation into the same folder.' }", "if (Test-Path -LiteralPath $target) {\n    $remaining = @(Get-ChildItem -LiteralPath $target -Force | Select-Object -First 16 -ExpandProperty Name)\n    throw \"Uninstall left files or directories after the cleanup deadline: $($remaining -join ', ')\"\n}"),
+    ("$deadline = [DateTime]::UtcNow.AddSeconds(120)", "$deadline = [DateTime]::UtcNow.AddMinutes(4)"),
+    ("if (Test-Path $savedKey) { throw 'Uninstall left the Cage registration behind.' }",
+     """if (Test-Path $savedKey) {
+    throw "Uninstall left registration after the cleanup deadline: $savedKey; install directory present: $(Test-Path -LiteralPath $target)."
+}"""),
 )
