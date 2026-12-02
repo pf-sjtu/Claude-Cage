@@ -189,3 +189,9 @@ patch(
     ('MessageBox.Show(InterfaceLanguage.Text("Cage 需要 Windows 10 22H2（19045）或 Windows 11，x64（Intel/AMD）系统。"), "Cage");',
      'if (SmokeOutput == null) MessageBox.Show(InterfaceLanguage.Text("Cage ARM64 需要原生 ARM64 Windows 11 24H2 或更高版本。"), "Cage");'),
 )
+
+patch(
+    "scripts/test-windows-install.ps1",
+    ("if (Test-Path -LiteralPath (Join-Path $target 'Cage.exe')) { throw 'Uninstall left Cage.exe behind.' }", "# NSIS can return from its launcher before its copied uninstaller finishes.\n$deadline = [DateTime]::UtcNow.AddMinutes(2)\nwhile ((Test-Path -LiteralPath $target) -and [DateTime]::UtcNow -lt $deadline) {\n    Start-Sleep -Seconds 2\n}\nif (Test-Path -LiteralPath (Join-Path $target 'Cage.exe')) { throw 'Uninstall left Cage.exe behind.' }"),
+    ("if (Test-Path -LiteralPath $target) { throw 'Uninstall left packaged files or directories that would block installation into the same folder.' }", "if (Test-Path -LiteralPath $target) {\n    $remaining = @(Get-ChildItem -LiteralPath $target -Force | Select-Object -First 16 -ExpandProperty Name)\n    throw \"Uninstall left files or directories after the cleanup deadline: $($remaining -join ', ')\"\n}"),
+)

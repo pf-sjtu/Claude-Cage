@@ -135,15 +135,13 @@ jobs:
           $env:RUNNER_TEMP = $env:CAGE_TEMP
           if ((Get-Content VERSION -Raw).Trim() -cne $env:SOURCE_TAG.Substring(1)) { throw 'VERSION differs from the upstream release tag.' }
           ./scripts/package-windows.ps1 -OutputDirectory C:\CageSource\_output\fork-release -QemuSourceArchive C:\CageSource\_output\windows-qemu-sources\full-source.tar.gz
-      - name: Validate installation and architecture
+      - name: Validate native runtime and updater
         shell: pwsh
         working-directory: C:\CageSource
         env:
           CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
         run: |
           $env:RUNNER_TEMP = $env:CAGE_TEMP
-          $installer = "C:\CageSource\_output\fork-release\Cage-$($env:SOURCE_TAG.Substring(1))-windows-arm64-setup-unsigned.exe"
-          ./scripts/test-windows-install.ps1 -Installer $installer
           go test ./internal/guestos ./internal/appupdate/...
           if ($LASTEXITCODE -ne 0) { throw 'ARM64 runtime or update tests failed.' }
           $app = 'C:\CageSource\_output\windows-arm64\app'
@@ -165,6 +163,13 @@ jobs:
           name: cage-windows-arm64-preview
           path: C:\CageSource\_output\fork-release\*
           if-no-files-found: error
+      - name: Test installation, rollback, shortcuts and uninstall
+        shell: pwsh
+        working-directory: C:\CageSource
+        run: |
+          $env:RUNNER_TEMP = $env:CAGE_TEMP
+          $installer = "C:\CageSource\_output\fork-release\Cage-$($env:SOURCE_TAG.Substring(1))-windows-arm64-setup-unsigned.exe"
+          ./scripts/test-windows-install.ps1 -Installer $installer
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
