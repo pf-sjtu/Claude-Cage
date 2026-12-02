@@ -69,11 +69,13 @@ jobs:
           global-json-file: C:\CageSource\global.json
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         if: matrix.component == 'host'
-      - name: Build and smoke-test the native client
+      - name: Build and verify the native Cage backend
         if: matrix.component == 'host'
         shell: pwsh
         working-directory: C:\CageSource
-        run: ./scripts/build-client-windows.ps1
+        run: |
+          $env:RUNNER_TEMP = $env:CAGE_TEMP
+          & "$env:GITHUB_WORKSPACE/fork/windows-arm64/build-host.ps1"
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
         if: matrix.component == 'qemu'
         id: msys
@@ -103,8 +105,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success() && matrix.component == 'host'
         with:
-          name: cage-client-windows-arm64
-          path: C:\CageSource\_output\client-windows-arm64\build-*\Cage-Client-windows-arm64.zip
+          name: cage-host-windows-arm64
+          path: C:\CageSource\_output\fork-host\
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure() && matrix.component == 'qemu'
