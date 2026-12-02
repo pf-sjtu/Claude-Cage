@@ -1,9 +1,11 @@
 """Apply the Windows ARM64 port to a checked-out upstream release."""
 
 import json
+import re
 from pathlib import Path
 import shutil
 import sys
+from urllib.request import Request, urlopen
 
 root = Path(sys.argv[1])
 
@@ -134,19 +136,28 @@ for name in ("scripts/build-windows.ps1", "scripts/package-windows.ps1", "packag
 dependency_file = root / "packaging/windows/dependencies.json"
 dependencies = json.loads(dependency_file.read_text(encoding="utf-8"))
 dependencies["architecture"] = "arm64"
+def arm64_release_asset(dependency, repository, name):
+    version = dependency["version"]
+    if not re.fullmatch(r"[v0-9][0-9A-Za-z.-]*", version):
+        raise SystemExit(f"Invalid dependency release tag: {version!r}")
+    endpoint = f"https://api.github.com/repos/{repository}/releases/tags/{version}"
+    request = Request(endpoint, headers={"Accept": "application/vnd.github+json"})
+    with urlopen(request, timeout=30) as response:
+        release = json.load(response)
+    download = f"https://github.com/{repository}/releases/download/{version}/{name}"
+    for asset in release["assets"]:
+        if asset["name"] != name or asset["browser_download_url"] != download:
+            continue
+        digest = re.fullmatch(r"sha256:([a-f0-9]{64})", asset.get("digest") or "")
+        if asset["state"] == "uploaded" and digest:
+            dependency.update(file=name, url=download, hash=digest[1], algorithm="SHA256")
+            return
+    raise SystemExit(f"No verified ARM64 release asset: {repository} {version} {name}")
+
+
 mihomo = dependencies["mihomo"]
-if mihomo["version"] != "v1.19.33" or dependencies["openssh"]["version"] != "10.4.0.0p1-Preview":
-    raise SystemExit("Refresh ARM64 dependency pins for the new upstream release")
-mihomo.update(
-    file="mihomo-windows-arm64-v1.19.33.zip",
-    url="https://github.com/MetaCubeX/mihomo/releases/download/v1.19.33/mihomo-windows-arm64-v1.19.33.zip",
-    hash="a2a26869a14634c49f3fbcecc593b498ed8591fbdd7616b24475b3d60b148da3",
-)
-dependencies["openssh"].update(
-    file="OpenSSH-ARM64.zip",
-    url="https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4.0.0p1-Preview/OpenSSH-ARM64.zip",
-    hash="d2b1928225479fec9e0c938f527fdb5ed676446cca1bbcc5af84aca1f272842e",
-)
+arm64_release_asset(mihomo, "MetaCubeX/mihomo", f'mihomo-windows-arm64-{mihomo["version"]}.zip')
+arm64_release_asset(dependencies["openssh"], "PowerShell/Win32-OpenSSH", "OpenSSH-ARM64.zip")
 # Microsoft WinGet manifest for EdgeWebView2Runtime 158.0.4370.33.
 dependencies["webview2"].update(
     version="Evergreen 158.0.4370.33",

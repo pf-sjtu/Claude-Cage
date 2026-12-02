@@ -150,7 +150,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (cd release && sha256sum --check --strict SHA256SUMS)
+          (cd release && sed 's/\r$//' SHA256SUMS | sha256sum --check --strict)
           tag="arm64-preview-$UPSTREAM_TAG"
           asset="Cage-${UPSTREAM_TAG#v}-windows-arm64-setup-unsigned.exe"
           test -f "release/$asset"
