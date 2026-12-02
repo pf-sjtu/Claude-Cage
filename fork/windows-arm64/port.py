@@ -166,3 +166,18 @@ dependencies["webview2"].update(
     hash="466691372c76a980d1803f2360906835443d2a65438d0f7b2f0d4a66cb2375ad",
 )
 dependency_file.write_text(json.dumps(dependencies, indent=2) + "\n", encoding="utf-8")
+
+# Keep launcher links and installer registration separate from upstream.
+patch(
+    "packaging/windows/Cage.nsi",
+    (r"$DESKTOP\Cage.lnk", r"$DESKTOP\Cage ARM64.lnk"),
+    (r"$SMPROGRAMS\Cage", r"$SMPROGRAMS\Cage ARM64"),
+    ('"DisplayName" "Cage"', '"DisplayName" "Cage ARM64"'),
+)
+patch(
+    "scripts/test-windows-install.ps1",
+    (r"\Uninstall\ClaudeCage", r"\Uninstall\ClaudeCageARM64"),
+    ("'DesktopDirectory')) 'Cage.lnk'", "'DesktopDirectory')) 'Cage ARM64.lnk'"),
+    ("'Programs')) 'Cage'", "'Programs')) 'Cage ARM64'"),
+    ("$qemu = Join-Path $target", "if (-not (Test-Path $savedKey)) { throw 'Installer did not register Cage ARM64.' }\n$qemu = Join-Path $target"),
+)
