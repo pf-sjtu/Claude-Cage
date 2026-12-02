@@ -1,0 +1,51 @@
+name: Diagnose Windows ARM64 installer cleanup
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  reproduce:
+    runs-on: windows-11-arm
+    timeout-minutes: 18
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cage-windows-arm64-preview
+          path: C:\CageProbe\candidate
+          run-id: 46812759765
+          github-token: ${{ github.token }}
+      - name: Verify candidate and trace installer and uninstaller
+        shell: pwsh
+        run: |
+          $root = 'C:\CageProbe'
+          $installer = Join-Path $root 'candidate\Cage-0.2.3-windows-arm64-setup-unsigned.exe'
+          $manifest = Get-Content (Join-Path $root 'candidate\SHA256SUMS')
+          $entry = $manifest | Where-Object { $_ -match '^[a-f0-9]{64}  Cage-0\.2\.3-windows-arm64-setup-unsigned\.exe$' }
+          if ($entry.Count -ne 1 -or ($entry -split ' ')[0] -ne (Get-FileHash $installer).Hash) { throw 'Candidate checksum mismatch.' }
+          $target = Join-Path $env:LOCALAPPDATA 'Programs\Cage-ARM64-Diagnostic'
+          $key = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeCageARM64'
+          $install = Start-Process $installer -ArgumentList "/S /DESKTOPSHORTCUT=1 /STARTMENUSHORTCUT=1 /DIAGNOSTICS=$root\install.json /D=$target" -PassThru
+          if (!$install.WaitForExit(300000) -or $install.ExitCode -ne 0) { throw 'Installation failed.' }
+          reg.exe query $key /reg:64
+          $uninstall = Start-Process "$target\Uninstall.exe" -ArgumentList "/S /DIAGNOSTICS=$root\uninstall.json" -PassThru
+          $deadline = [DateTime]::UtcNow.AddMinutes(5)
+          while ([DateTime]::UtcNow -lt $deadline) {
+            $remaining = Test-Path -LiteralPath $target
+            $registered = Test-Path -LiteralPath ("HKCU:" + $key.Substring(4))
+            $phase = if (Test-Path "$root\uninstall.json") { (Get-Content "$root\uninstall.json" -Raw | ConvertFrom-Json).phase }
+            Write-Host "target=$remaining registered=$registered uninstallerLauncherExited=$($uninstall.HasExited) phase=$phase"
+            if (!$remaining -and !$registered) { break }
+            Start-Sleep -Seconds 15
+          }
+          $PSNativeCommandUseErrorActionPreference = $false
+          reg.exe query $key /reg:64
+          reg.exe query $key /reg:32
+          if (Test-Path -LiteralPath $target) { Get-ChildItem -LiteralPath $target -Force | Select-Object Name,Mode }
+          Get-ChildItem -LiteralPath $root -Filter '*uninstall*.json' | ForEach-Object {
+            Write-Host $_.Name
+            Get-Content -LiteralPath $_.FullName -Raw
+          }
+          if ($remaining -or $registered) { throw 'Uninstaller cleanup did not complete.' }
