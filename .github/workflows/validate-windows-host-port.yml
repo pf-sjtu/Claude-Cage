@@ -1,0 +1,42 @@
+name: Validate the upstream Windows host port
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      PORT_COMMIT: f9c5ffa4109cd3a22df0b7581ff90c95344d435a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f9c5ffa4109cd3a22df0b7581ff90c95344d435a
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check the actual host architecture and exercise the port
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: ${{ runner.arch }}
+        run: |
+          $env:CGO_ENABLED = '0'
+          if ((git rev-parse HEAD) -cne $env:PORT_COMMIT) { throw 'Wrong upstream PR commit.' }
+          $goArch = (go env GOARCH)
+          $expected = if ($env:EXPECTED_ARCH -eq 'ARM64') { 'arm64' } else { 'amd64' }
+          if ($goArch -cne $expected) { throw "Expected native Go $expected, got $goArch." }
+          $paths = git diff --name-only HEAD^ HEAD -- '*.go'
+          $unformatted = gofmt -l $paths
+          if ($unformatted) { throw "Unformatted Go sources: $unformatted" }
+          go test ./internal/host ./internal/guestos ./internal/vm -run 'TestWindows'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows host tests failed.' }
