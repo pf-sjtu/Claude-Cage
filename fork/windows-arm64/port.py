@@ -1,6 +1,8 @@
 """Apply the Windows ARM64 port to a checked-out upstream release."""
 
+import json
 from pathlib import Path
+import shutil
 import sys
 
 root = Path(sys.argv[1])
@@ -92,3 +94,64 @@ patch(
     ("this.canUpgradeUnsigned = canUpgradeUnsigned ?? DefaultCanUpgradeUnsigned;", "this.canUpgradeUnsigned = canUpgradeUnsigned ?? (() => false);"),
     ("请从官方发布页下载安装包", "请从 pf-sjtu/Claude-Cage 的 Releases 下载安装包"),
 )
+
+shutil.copyfile(
+    Path(__file__).with_name("qemu-setjmpex.patch"),
+    root / "patches/qemu/9999-arm64-mingw-setjmpex.patch",
+)
+patch("scripts/prepare-qemu-release.ps1", ("ucrt64", "clangarm64"), ("UCRT64", "CLANGARM64"))
+patch(
+    "scripts/build-windows.ps1",
+    ("_output/windows-amd64/app", "_output/windows-arm64/app"),
+    ("lima-guestagent.Linux-x86_64", "lima-guestagent.Linux-aarch64"),
+    ("$env:GOARCH = 'amd64'", "$env:GOARCH = 'arm64'"),
+    ("win-x64", "win-arm64"),
+    ("OpenSSH-Win64", "OpenSSH-ARM64"),
+    ("# Ship the x64 VM only", "# Ship the ARM64 VM only"),
+    ("'^edk2-(?:aarch64|arm|loongarch64|riscv)-.*\.fd$'", "'^edk2-(?:arm|i386|x86_64|loongarch64|riscv)-.*\.fd$'"),
+    ("qemu-system-x86_64.exe", "qemu-system-aarch64.exe"),
+    ("'share/kvmvapic.bin'", "'share/edk2-aarch64-code.fd'"),
+    ("MicrosoftEdgeWebView2RuntimeInstallerX64.exe", "MicrosoftEdgeWebView2RuntimeInstallerARM64.exe"),
+    ("Built Windows x64 application", "Built Windows ARM64 application"),
+)
+patch(
+    "scripts/package-windows.ps1",
+    ("windows-amd64", "windows-arm64"),
+    ("MicrosoftEdgeWebView2RuntimeInstallerX64.exe", "MicrosoftEdgeWebView2RuntimeInstallerARM64.exe"),
+    ("if ($Release) {\n    $sourceExtension", "if ($QemuSourceArchive) {\n    $sourceExtension"),
+)
+patch(
+    "packaging/windows/Cage.nsi",
+    ("IsNativeAMD64", "IsNativeARM64"),
+    ("qemu-system-x86_64.exe", "qemu-system-aarch64.exe"),
+    ("MicrosoftEdgeWebView2RuntimeInstallerX64.exe", "MicrosoftEdgeWebView2RuntimeInstallerARM64.exe"),
+    (r"$LOCALAPPDATA\Programs\Cage", r"$LOCALAPPDATA\Programs\CageARM64"),
+    (r"\Uninstall\ClaudeCage", r"\Uninstall\ClaudeCageARM64"),
+)
+for name in ("scripts/build-windows.ps1", "scripts/package-windows.ps1", "packaging/windows/Cage.nsi"):
+    patch(name, ("io.github.lee-xeo.claude-cage", "io.github.pf-sjtu.claude-cage-arm64"))
+
+dependency_file = root / "packaging/windows/dependencies.json"
+dependencies = json.loads(dependency_file.read_text(encoding="utf-8"))
+dependencies["architecture"] = "arm64"
+mihomo = dependencies["mihomo"]
+if mihomo["version"] != "v1.19.33" or dependencies["openssh"]["version"] != "10.4.0.0p1-Preview":
+    raise SystemExit("Refresh ARM64 dependency pins for the new upstream release")
+mihomo.update(
+    file="mihomo-windows-arm64-v1.19.33.zip",
+    url="https://github.com/MetaCubeX/mihomo/releases/download/v1.19.33/mihomo-windows-arm64-v1.19.33.zip",
+    hash="a2a26869a14634c49f3fbcecc593b498ed8591fbdd7616b24475b3d60b148da3",
+)
+dependencies["openssh"].update(
+    file="OpenSSH-ARM64.zip",
+    url="https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4.0.0p1-Preview/OpenSSH-ARM64.zip",
+    hash="d2b1928225479fec9e0c938f527fdb5ed676446cca1bbcc5af84aca1f272842e",
+)
+# Microsoft WinGet manifest for EdgeWebView2Runtime 158.0.4370.33.
+dependencies["webview2"].update(
+    version="Evergreen 158.0.4370.33",
+    file="MicrosoftEdgeWebView2RuntimeInstallerARM64.exe",
+    url="https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/316cbab7-6ae8-4e78-adc2-3ea328af117b/MicrosoftEdgeWebView2RuntimeInstallerARM64.exe",
+    hash="466691372c76a980d1803f2360906835443d2a65438d0f7b2f0d4a66cb2375ad",
+)
+dependency_file.write_text(json.dumps(dependencies, indent=2) + "\n", encoding="utf-8")

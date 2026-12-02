@@ -1,6 +1,8 @@
 name: Windows ARM64 build
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'
 
 permissions:
   contents: read
@@ -14,6 +16,7 @@ jobs:
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       commit: ${{ steps.release.outputs.commit }}
+      published: ${{ steps.release.outputs.published }}
     steps:
       - id: release
         env:
@@ -26,16 +29,14 @@ jobs:
           [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           commit=$(gh api "repos/$upstream/commits/$tag" --jq .sha)
           [[ $commit =~ ^[a-f0-9]{40}$ ]]
-          printf 'tag=%s\ncommit=%s\n' "$tag" "$commit" >> "$GITHUB_OUTPUT"
+          published=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq "any(.[]; .tagName == \"arm64-preview-$tag\" and (.isDraft | not))")
+          printf 'tag=%s\ncommit=%s\npublished=%s\n' "$tag" "$commit" "$published" >> "$GITHUB_OUTPUT"
 
   build:
     needs: source
+    if: github.event_name == 'workflow_dispatch' || needs.source.outputs.published != 'true'
     runs-on: windows-11-arm
     timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [host, qemu]
     env:
       CAGE_SOURCE: C:\CageSource
       CAGE_TEMP: C:\CageTemp
@@ -44,6 +45,8 @@ jobs:
       SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Check out the upstream release on the system drive
         shell: pwsh
         run: |
@@ -55,29 +58,17 @@ jobs:
         shell: pwsh
         run: python ./fork/windows-arm64/port.py $env:CAGE_SOURCE
       - uses: actions/setup-go@v6
-        if: matrix.component == 'host'
         with:
           go-version-file: C:\CageSource\tools\tailnet\go.mod
           cache: false
       - uses: actions/setup-node@v4
-        if: matrix.component == 'host'
         with:
           node-version: 24
       - uses: actions/setup-dotnet@v4
-        if: matrix.component == 'host'
         with:
           global-json-file: C:\CageSource\global.json
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
-        if: matrix.component == 'host'
-      - name: Build and verify the native Cage backend
-        if: matrix.component == 'host'
-        shell: pwsh
-        working-directory: C:\CageSource
-        run: |
-          $env:RUNNER_TEMP = $env:CAGE_TEMP
-          & "$env:GITHUB_WORKSPACE/fork/windows-arm64/build-host.ps1"
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
-        if: matrix.component == 'qemu'
         id: msys
         with:
           msystem: CLANGARM64
@@ -92,27 +83,79 @@ jobs:
             mingw-w64-clang-aarch64-ninja
             mingw-w64-clang-aarch64-python
             mingw-w64-clang-aarch64-pkgconf
-      - name: Build and smoke-test the native QEMU runtime
-        if: matrix.component == 'qemu'
+      - name: Install the checksum-pinned installer compiler
+        shell: pwsh
+        working-directory: C:\CageSource
+        run: ./scripts/install-nsis.ps1 -Destination $env:RUNNER_TEMP
+      - name: Build and test the complete Windows installer
         shell: pwsh
         working-directory: C:\CageSource
         env:
           CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
         run: |
-          ./scripts/build-qemu-windows.ps1 -OutputDirectory C:\CageSource\_output\qemu-arm64
-          & C:\CageSource\_output\qemu-arm64\qemu-system-aarch64.exe -accel help
-          if ($LASTEXITCODE -ne 0) { throw 'Could not query QEMU accelerators.' }
+          $env:RUNNER_TEMP = $env:CAGE_TEMP
+          if ((Get-Content VERSION -Raw).Trim() -cne $env:SOURCE_TAG.Substring(1)) { throw 'VERSION differs from the upstream release tag.' }
+          ./scripts/prepare-qemu-release.ps1
+          ./scripts/package-windows.ps1 -OutputDirectory C:\CageSource\_output\fork-release -QemuSourceArchive C:\CageSource\_output\windows-qemu-sources\full-source.tar.gz
+          $installer = "C:\CageSource\_output\fork-release\Cage-$($env:SOURCE_TAG.Substring(1))-windows-arm64-setup-unsigned.exe"
+          ./scripts/test-windows-install.ps1 -Installer $installer
+          go test ./internal/guestos ./internal/appupdate/...
+          if ($LASTEXITCODE -ne 0) { throw 'ARM64 runtime or update tests failed.' }
+          $app = 'C:\CageSource\_output\windows-arm64\app'
+          foreach ($relative in @('Cage.exe','resources/cage.exe','resources/mihomo.exe','resources/runtime/openssh/ssh.exe','resources/runtime/qemu/qemu-system-aarch64.exe','resources/runtime/qemu/qemu-img.exe')) {
+            $stream = [IO.File]::OpenRead((Join-Path $app $relative))
+            try {
+              $reader = [IO.BinaryReader]::new($stream)
+              $stream.Position = 0x3c
+              $stream.Position = $reader.ReadInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xaa64) {
+                throw "$relative is not a native ARM64 PE executable."
+              }
+            } finally { $stream.Dispose() }
+          }
+          $accel = & "$app/resources/runtime/qemu/qemu-system-aarch64.exe" -accel help
+          if ($LASTEXITCODE -ne 0 -or $accel -notcontains 'whpx') { throw 'ARM64 QEMU lacks WHPX.' }
       - uses: actions/upload-artifact@v4
-        if: success() && matrix.component == 'host'
         with:
-          name: cage-host-windows-arm64
-          path: C:\CageSource\_output\fork-host\
+          name: cage-windows-arm64-preview
+          path: C:\CageSource\_output\fork-release\*
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: failure() && matrix.component == 'qemu'
+        if: failure()
         with:
-          name: qemu-arm64-build-logs
+          name: cage-arm64-build-logs
           path: |
             C:\CageQemu\**\compiler-preflight.log
             C:\CageQemu\**\config.log
             C:\CageQemu\**\meson-log.txt
+            C:\CageTemp\**\smoke.json
+            C:\CageTemp\**\events.jsonl
+
+  publish-preview:
+    needs: [source, build]
+    if: github.repository == 'pf-sjtu/Claude-Cage' && github.ref_name == github.event.repository.default_branch && needs.source.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cage-windows-arm64-preview
+          path: release
+      - name: Verify and publish the unsigned preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ needs.source.outputs.tag }}
+          UPSTREAM_COMMIT: ${{ needs.source.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum --check --strict SHA256SUMS)
+          tag="arm64-preview-$UPSTREAM_TAG"
+          asset="Cage-${UPSTREAM_TAG#v}-windows-arm64-setup-unsigned.exe"
+          test -f "release/$asset"
+          test -n "$(find release -name 'qemu-*-windows-full-source.tar.gz' -print -quit)"
+          gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --draft --latest=false --title "Cage $UPSTREAM_TAG Windows ARM64 preview" \
+            --notes "Unsigned preview for manual installation. Upstream source: $UPSTREAM_COMMIT. Built and installation-tested on GitHub's Windows ARM64 runner. WHPX guest boot is not covered by this runner check."
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
