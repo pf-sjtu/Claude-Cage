@@ -14,13 +14,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
-      PORT_COMMIT: 4bf5959bd13d01b186b3f7388c10716c04eeb04c
+      PORT_COMMIT: a3b2a07f0af0238caf36becf8c68e1aa3c285cdc
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 4bf5959bd13d01b186b3f7388c10716c04eeb04c
+          ref: a3b2a07f0af0238caf36becf8c68e1aa3c285cdc
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -35,7 +35,7 @@ jobs:
           $goArch = (go env GOARCH)
           $expected = if ($env:EXPECTED_ARCH -eq 'ARM64') { 'arm64' } else { 'amd64' }
           if ($goArch -cne $expected) { throw "Expected native Go $expected, got $goArch." }
-          $paths = git diff --name-only HEAD~2 HEAD -- '*.go'
+          $paths = git diff --name-only HEAD~3 HEAD -- '*.go'
           $unformatted = gofmt -l $paths
           if ($unformatted) { throw "Unformatted Go sources: $unformatted" }
           go test ./internal/host ./internal/guestos ./internal/vm -run 'TestWindows'
