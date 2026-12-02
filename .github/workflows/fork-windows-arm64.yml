@@ -92,6 +92,8 @@ jobs:
         with:
           path: C:\CageSource\_output\windows-deps\qemu-runtimes
           key: fork-qemu-arm64-v1-${{ needs.source.outputs.commit }}-${{ hashFiles('fork/windows-arm64/port.py', 'fork/windows-arm64/*.patch') }}
+          restore-keys: |
+            fork-qemu-arm64-v1-${{ needs.source.outputs.commit }}-
       - name: Compile and verify the native QEMU runtime
         timeout-minutes: 35
         shell: pwsh

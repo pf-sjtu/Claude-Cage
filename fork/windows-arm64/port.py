@@ -181,3 +181,11 @@ patch(
     ("'Programs')) 'Cage'", "'Programs')) 'Cage ARM64'"),
     ("$qemu = Join-Path $target", "if (-not (Test-Path $savedKey)) { throw 'Installer did not register Cage ARM64.' }\n$qemu = Join-Path $target"),
 )
+
+patch(
+    "desktop/windows/Program.cs",
+    ("RuntimeInformation.OSArchitecture != Architecture.X64 || Environment.OSVersion.Version.Build < 19045",
+     "RuntimeInformation.ProcessArchitecture != Architecture.Arm64 || RuntimeInformation.OSArchitecture != Architecture.Arm64 || Environment.OSVersion.Version.Build < 26100"),
+    ('MessageBox.Show(InterfaceLanguage.Text("Cage 需要 Windows 10 22H2（19045）或 Windows 11，x64（Intel/AMD）系统。"), "Cage");',
+     'if (SmokeOutput == null) MessageBox.Show(InterfaceLanguage.Text("Cage ARM64 需要原生 ARM64 Windows 11 24H2 或更高版本。"), "Cage");'),
+)
