@@ -1,0 +1,116 @@
+name: Windows ARM64 build
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: fork-windows-arm64
+  cancel-in-progress: false
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          upstream=Lee-xeo/Claude-Cage
+          tag=$(gh api "repos/$upstream/releases/latest" --jq .tag_name)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(gh api "repos/$upstream/commits/$tag" --jq .sha)
+          [[ $commit =~ ^[a-f0-9]{40}$ ]]
+          printf 'tag=%s\ncommit=%s\n' "$tag" "$commit" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: source
+    runs-on: windows-11-arm
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [host, qemu]
+    env:
+      CAGE_SOURCE: C:\CageSource
+      CAGE_TEMP: C:\CageTemp
+      CAGE_QEMU_BUILD_ROOT: C:\CageQemu
+      SOURCE_TAG: ${{ needs.source.outputs.tag }}
+      SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the upstream release on the system drive
+        shell: pwsh
+        run: |
+          git -c core.symlinks=true clone --depth 1 --branch $env:SOURCE_TAG https://github.com/Lee-xeo/Claude-Cage.git $env:CAGE_SOURCE
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone the release.' }
+          if ((git -C $env:CAGE_SOURCE rev-parse HEAD) -cne $env:SOURCE_COMMIT) { throw 'Upstream tag changed during the run.' }
+          New-Item -ItemType Directory -Path $env:CAGE_TEMP, $env:CAGE_QEMU_BUILD_ROOT | Out-Null
+      - name: Apply ARM64 port
+        shell: pwsh
+        run: python ./fork/windows-arm64/port.py $env:CAGE_SOURCE
+      - uses: actions/setup-go@v6
+        if: matrix.component == 'host'
+        with:
+          go-version-file: C:\CageSource\tools\tailnet\go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        if: matrix.component == 'host'
+        with:
+          node-version: 24
+      - uses: actions/setup-dotnet@v4
+        if: matrix.component == 'host'
+        with:
+          global-json-file: C:\CageSource\global.json
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        if: matrix.component == 'host'
+      - name: Build and smoke-test the native client
+        if: matrix.component == 'host'
+        shell: pwsh
+        working-directory: C:\CageSource
+        run: ./scripts/build-client-windows.ps1
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
+        if: matrix.component == 'qemu'
+        id: msys
+        with:
+          msystem: CLANGARM64
+          update: true
+          install: >-
+            make patch diffutils git tar gzip findutils curl
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-glib2
+            mingw-w64-clang-aarch64-pixman
+            mingw-w64-clang-aarch64-libslirp
+            mingw-w64-clang-aarch64-dtc
+            mingw-w64-clang-aarch64-ninja
+            mingw-w64-clang-aarch64-python
+            mingw-w64-clang-aarch64-pkgconf
+      - name: Build and smoke-test the native QEMU runtime
+        if: matrix.component == 'qemu'
+        shell: pwsh
+        working-directory: C:\CageSource
+        env:
+          CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          ./scripts/build-qemu-windows.ps1 -OutputDirectory C:\CageSource\_output\qemu-arm64
+          & C:\CageSource\_output\qemu-arm64\qemu-system-aarch64.exe -accel help
+          if ($LASTEXITCODE -ne 0) { throw 'Could not query QEMU accelerators.' }
+      - uses: actions/upload-artifact@v4
+        if: success() && matrix.component == 'host'
+        with:
+          name: cage-client-windows-arm64
+          path: C:\CageSource\_output\client-windows-arm64\build-*\Cage-Client-windows-arm64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.component == 'qemu'
+        with:
+          name: qemu-arm64-build-logs
+          path: |
+            C:\CageQemu\**\compiler-preflight.log
+            C:\CageQemu\**\config.log
+            C:\CageQemu\**\meson-log.txt
