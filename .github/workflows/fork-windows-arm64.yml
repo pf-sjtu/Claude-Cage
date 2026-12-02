@@ -1,6 +1,11 @@
 name: Windows ARM64 build
 on:
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild an already published upstream release for testing
+        type: boolean
+        default: false
   schedule:
     - cron: '17 4 * * *'
 
@@ -34,7 +39,7 @@ jobs:
 
   build:
     needs: source
-    if: github.event_name == 'workflow_dispatch' || needs.source.outputs.published != 'true'
+    if: inputs.rebuild || needs.source.outputs.published != 'true'
     runs-on: windows-11-arm
     timeout-minutes: 70
     env:
