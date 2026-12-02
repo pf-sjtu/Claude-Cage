@@ -36,7 +36,7 @@ jobs:
     needs: source
     if: github.event_name == 'workflow_dispatch' || needs.source.outputs.published != 'true'
     runs-on: windows-11-arm
-    timeout-minutes: 55
+    timeout-minutes: 70
     env:
       CAGE_SOURCE: C:\CageSource
       CAGE_TEMP: C:\CageTemp
@@ -87,7 +87,33 @@ jobs:
         shell: pwsh
         working-directory: C:\CageSource
         run: ./scripts/install-nsis.ps1 -Destination $env:RUNNER_TEMP
-      - name: Build and test the complete Windows installer
+      - uses: actions/cache/restore@v4
+        id: qemu-cache
+        with:
+          path: C:\CageSource\_output\windows-deps\qemu-runtimes
+          key: fork-qemu-arm64-v1-${{ needs.source.outputs.commit }}-${{ hashFiles('fork/windows-arm64/port.py', 'fork/windows-arm64/*.patch') }}
+      - name: Compile and verify the native QEMU runtime
+        shell: pwsh
+        working-directory: C:\CageSource
+        env:
+          CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          $env:RUNNER_TEMP = $env:CAGE_TEMP
+          ./scripts/build-qemu-windows.ps1 -UseFingerprintCache
+      - uses: actions/cache/save@v4
+        if: steps.qemu-cache.outputs.cache-hit != 'true'
+        with:
+          path: C:\CageSource\_output\windows-deps\qemu-runtimes
+          key: fork-qemu-arm64-v1-${{ needs.source.outputs.commit }}-${{ hashFiles('fork/windows-arm64/port.py', 'fork/windows-arm64/*.patch') }}
+      - name: Collect matching QEMU and firmware sources
+        shell: pwsh
+        working-directory: C:\CageSource
+        env:
+          CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          $env:RUNNER_TEMP = $env:CAGE_TEMP
+          ./scripts/prepare-qemu-release.ps1
+      - name: Build and package Cage
         shell: pwsh
         working-directory: C:\CageSource
         env:
@@ -95,8 +121,14 @@ jobs:
         run: |
           $env:RUNNER_TEMP = $env:CAGE_TEMP
           if ((Get-Content VERSION -Raw).Trim() -cne $env:SOURCE_TAG.Substring(1)) { throw 'VERSION differs from the upstream release tag.' }
-          ./scripts/prepare-qemu-release.ps1
           ./scripts/package-windows.ps1 -OutputDirectory C:\CageSource\_output\fork-release -QemuSourceArchive C:\CageSource\_output\windows-qemu-sources\full-source.tar.gz
+      - name: Validate installation and architecture
+        shell: pwsh
+        working-directory: C:\CageSource
+        env:
+          CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          $env:RUNNER_TEMP = $env:CAGE_TEMP
           $installer = "C:\CageSource\_output\fork-release\Cage-$($env:SOURCE_TAG.Substring(1))-windows-arm64-setup-unsigned.exe"
           ./scripts/test-windows-install.ps1 -Installer $installer
           go test ./internal/guestos ./internal/appupdate/...
