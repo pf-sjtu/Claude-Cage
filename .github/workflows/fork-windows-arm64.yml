@@ -116,7 +116,16 @@ jobs:
           CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
         run: |
           $env:RUNNER_TEMP = $env:CAGE_TEMP
-          ./scripts/prepare-qemu-release.ps1
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              ./scripts/prepare-qemu-release.ps1
+              break
+            } catch {
+              if ($attempt -eq 3) { throw }
+              Write-Warning "Corresponding-source collection attempt $attempt failed: $($_.Exception.Message)"
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
       - name: Build and package Cage
         shell: pwsh
         working-directory: C:\CageSource
