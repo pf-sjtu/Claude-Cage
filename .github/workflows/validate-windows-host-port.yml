@@ -14,13 +14,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
-      PORT_COMMIT: f9c5ffa4109cd3a22df0b7581ff90c95344d435a
+      PORT_COMMIT: 4bf5959bd13d01b186b3f7388c10716c04eeb04c
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: f9c5ffa4109cd3a22df0b7581ff90c95344d435a
+          ref: 4bf5959bd13d01b186b3f7388c10716c04eeb04c
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -35,8 +35,27 @@ jobs:
           $goArch = (go env GOARCH)
           $expected = if ($env:EXPECTED_ARCH -eq 'ARM64') { 'arm64' } else { 'amd64' }
           if ($goArch -cne $expected) { throw "Expected native Go $expected, got $goArch." }
-          $paths = git diff --name-only HEAD^ HEAD -- '*.go'
+          $paths = git diff --name-only HEAD~2 HEAD -- '*.go'
           $unformatted = gofmt -l $paths
           if ($unformatted) { throw "Unformatted Go sources: $unformatted" }
           go test ./internal/host ./internal/guestos ./internal/vm -run 'TestWindows'
           if ($LASTEXITCODE -ne 0) { throw 'Windows host tests failed.' }
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Compile the native desktop with locked package restore
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: ${{ runner.arch }}
+        run: |
+          $rid = if ($env:EXPECTED_ARCH -eq 'ARM64') { 'win-arm64' } else { 'win-x64' }
+          dotnet publish desktop/windows/Cage.Windows.csproj -c Release -r $rid --self-contained true -p:PublishSingleFile=true -p:RestoreLockedMode=true -o "$env:RUNNER_TEMP/cage-desktop"
+          if ($LASTEXITCODE -ne 0) { throw "Desktop compile failed for $rid." }
+          $stream = [IO.File]::OpenRead("$env:RUNNER_TEMP/cage-desktop/Cage.exe")
+          try {
+            $reader = [IO.BinaryReader]::new($stream)
+            $stream.Position = 0x3c
+            $stream.Position = $reader.ReadInt32()
+            $machine = if ($rid -eq 'win-arm64') { 0xaa64 } else { 0x8664 }
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $machine) { throw "Incorrect PE machine type for $rid." }
+          } finally { $stream.Dispose() }
