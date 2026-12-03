@@ -19,10 +19,10 @@ index 000000000..de30c8fdc
 +func presentGuestLinks(*os.File, []os.FileInfo) error { return nil }
 diff --git a/third_party/sshocker/pkg/reversesshfs/guestlink_windows.go b/third_party/sshocker/pkg/reversesshfs/guestlink_windows.go
 new file mode 100644
-index 000000000..8a6d699e6
+index 000000000..f3cc255c7
 --- /dev/null
 +++ b/third_party/sshocker/pkg/reversesshfs/guestlink_windows.go
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,195 @@
 +package reversesshfs
 +
 +import (
@@ -120,8 +120,13 @@ index 000000000..8a6d699e6
 +	end := start + int(binary.LittleEndian.Uint16(result[6:8]))
 +	if int(result[5]) != len(guestLinkEA) ||
 +		string(result[fullEAHeader:start-1]) != guestLinkEA || result[start-1] != 0 ||
-+		end <= start || end > len(result) || uintptr(end) > status.Information {
++		end > len(result) || uintptr(end) > status.Information {
 +		return "", false, os.ErrInvalid
++	}
++	if end == start {
++		// A named EA query can return a zero-length value for an absent
++		// name when the file has other extended attributes.
++		return "", false, nil
 +	}
 +	target := string(result[start:end])
 +	if strings.ContainsRune(target, 0) {
@@ -374,10 +379,10 @@ index 22b44ac74..3b5a96b0b 100644
  }
  
 diff --git a/third_party/sshocker/pkg/reversesshfs/rooted_windows_test.go b/third_party/sshocker/pkg/reversesshfs/rooted_windows_test.go
-index 39393c1d0..2c131cacd 100644
+index 39393c1d0..76d8d87e1 100644
 --- a/third_party/sshocker/pkg/reversesshfs/rooted_windows_test.go
 +++ b/third_party/sshocker/pkg/reversesshfs/rooted_windows_test.go
-@@ -173,17 +173,94 @@ func TestWritableNameWin32(t *testing.T) {
+@@ -173,17 +173,130 @@ func TestWritableNameWin32(t *testing.T) {
  	}
  }
  
@@ -429,9 +434,7 @@ index 39393c1d0..2c131cacd 100644
 +	}
 +	if err := c.Chmod(link, 0o444); err == nil {
 +		t.Fatal("unexpectedly changed a guest link with SETSTAT")
- 	}
--	if _, err := os.Lstat(filepath.Join(root, "src", "link")); err == nil {
--		t.Fatal("the symlink was created")
++	}
 +	if err := c.Symlink("anything", p(".git/blocked")); err == nil {
 +		t.Fatal("unexpectedly created a link in the protected directory")
 +	}
@@ -471,6 +474,44 @@ index 39393c1d0..2c131cacd 100644
 +	readonly, sharedRoot := setupRooted(t, true)
 +	if err := readonly.Symlink("main.go", filepath.Join(sharedRoot, "src", "blocked")); err == nil {
 +		t.Fatal("unexpectedly created a link on a read-only share")
++	}
++}
++
++func TestRootedGuestSymlinkKeepsOrdinarySystemFile(t *testing.T) {
++	c, root, h := setupRootedHandlers(t, false)
++	name := filepath.Join(root, "src", "ordinary")
++	parent, base, err := h.openParent(filepath.Join("src", "ordinary"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer windows.CloseHandle(parent)
++	ea := []byte{0, 0, 0, 0, 0, 5, 1, 0, 'O', 'T', 'H', 'E', 'R', 0, 'X'}
++	fh, err := ntCreateWithEA(parent, base, windows.FILE_WRITE_EA,
++		windows.FILE_ATTRIBUTE_SYSTEM, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE,
++		windows.OBJ_DONT_REPARSE, ea)
++	if err != nil {
++		t.Fatal(err)
++	}
++	windows.CloseHandle(fh)
++	fi, err := c.Lstat(name)
++	if err != nil || !fi.Mode().IsRegular() {
++		t.Fatalf("ordinary SYSTEM file Lstat: %v, %v", fi, err)
++	}
++	if _, err := c.ReadDir(filepath.Dir(name)); err != nil {
++		t.Fatalf("directory listing with an ordinary SYSTEM file: %v", err)
++	}
++	file, err := c.OpenFile(name, os.O_WRONLY|os.O_TRUNC)
++	if err != nil {
++		t.Fatal(err)
++	}
++	_, writeErr := file.Write([]byte("ordinary content"))
++	if closeErr := file.Close(); writeErr != nil || closeErr != nil {
++		t.Fatalf("write or close: %v, %v", writeErr, closeErr)
+ 	}
+-	if _, err := os.Lstat(filepath.Join(root, "src", "link")); err == nil {
+-		t.Fatal("the symlink was created")
++	if got, err := os.ReadFile(name); err != nil || string(got) != "ordinary content" {
++		t.Fatalf("ordinary SYSTEM file content: %q, %v", got, err)
  	}
  }
  

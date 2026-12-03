@@ -8,6 +8,6 @@ The fork builds only look for a newer Windows ARM64 installer from this reposito
 
 ### Guest symlinks on Windows shares
 
-The build applies the [guest symlink patch](overlays/windows-guest-symlinks.patch) to the selected upstream release and runs the rooted SFTP tests on native Windows ARM64. A patch conflict or failing test stops the build before packaging. If the release already includes the same changes, the workflow tests them directly.
+The build applies the [guest symlink patch](overlays/windows-guest-symlinks.patch) to the selected upstream release and runs the rooted SFTP regression tests for guest symlinks, rename, normal file operations and protected paths on native Windows ARM64. A patch conflict or failing test stops the build before packaging. If the release already includes the same changes, the workflow tests them directly.
 
 On NTFS, links created in a Cage Linux guest use extended attributes to preserve the raw POSIX target across moves. Resolve these links from the guest. Windows Explorer sees the underlying file entry.

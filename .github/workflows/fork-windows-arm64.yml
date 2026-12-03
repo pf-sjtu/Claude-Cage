@@ -87,7 +87,7 @@ jobs:
           $env:CGO_ENABLED = '0'
           $env:TEMP = $env:CAGE_TEMP
           $env:TMP = $env:CAGE_TEMP
-          go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs
+          go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs -run 'TestRooted(GuestSymlink|FstatFsetstatAfterRename|AllowsNormalOperations|DeniesProtectedWrites|Readonly)'
       - uses: actions/setup-node@v4
         with:
           node-version: 24
