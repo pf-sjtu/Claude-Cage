@@ -23,6 +23,48 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 8a5cc42cc481d34dea7c08187ed23c3fafbc614c
+          path: baseline
+          persist-credentials: false
+      - name: Reproduce the existing short-name rename failure
+        shell: pwsh
+        working-directory: baseline
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:CGO_ENABLED = '0'
+          $env:TEMP = Join-Path $env:SystemDrive "cage-sftp-tests-$env:GITHUB_RUN_ID"
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+          $result = go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs -run '^TestRootedFstatFsetstatAfterRename
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CGO_ENABLED = '0'
+          $env:TEMP = Join-Path $env:SystemDrive "cage-sftp-tests-$env:GITHUB_RUN_ID"
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+          go env GOOS GOARCH
+          go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs
+      - name: Build the rooted SFTP harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Copy-Item tests/sftp/testdata/harness/harness_export.go third_party/sshocker/pkg/reversesshfs/
+          $env:CGO_ENABLED = '0'
+          go build -o "$env:RUNNER_TEMP/harness.exe" ./tests/sftp/testdata/harness/main.go
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rooted-sftp-${{ runner.arch }}
+          path: ${{ runner.temp }}/harness.exe
+ 2>&1
+          $exitCode = $LASTEXITCODE
+          $result | Write-Output
+          if ($exitCode -ne 0 -and -not ($result -match 'command length is incorrect')) { throw 'Unexpected baseline failure' }
+          exit 0
       - name: Test the Windows rooted SFTP server
         shell: pwsh
         run: |

@@ -541,7 +541,9 @@ func setName(src windows.Handle, class, flags uint32, dir windows.Handle, name s
 		return err
 	}
 	name16 = name16[:len(name16)-1]
-	size := unsafe.Offsetof(fileNameInformation{}.FileName) + uintptr(len(name16))*2
+	// Short names still require a full, aligned FILE_RENAME_INFORMATION
+	// structure. FileNameLength contains only the bytes of the name.
+	size := max(unsafe.Sizeof(fileNameInformation{}), unsafe.Offsetof(fileNameInformation{}.FileName)+uintptr(len(name16))*2)
 	buf := make([]uint64, (size+7)/8)
 	info := (*fileNameInformation)(unsafe.Pointer(&buf[0]))
 	info.Flags = flags
