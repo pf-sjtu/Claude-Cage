@@ -52,7 +52,19 @@ jobs:
           $env:TMP = $env:TEMP
           New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
           go env GOOS GOARCH
-          go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs
+          go test -count=1 -v -coverprofile=guest-link-coverage.out github.com/lima-vm/sshocker/pkg/reversesshfs
+          $covered = 0
+          $total = 0
+          foreach ($row in (Get-Content guest-link-coverage.out)) {
+            if ($row -match '/guestlink_windows\.go:\S+\s+(\d+)\s+(\d+)$') {
+              $statements = [int]$Matches[1]
+              $total += $statements
+              if ([int]$Matches[2] -gt 0) { $covered += $statements }
+            }
+          }
+          if ($total -eq 0) { throw 'No guest symlink coverage data was generated.' }
+          $percent = 100.0 * $covered / $total
+          Write-Output ('Windows guest link statement coverage: {0:F1}% ({1}/{2})' -f $percent, $covered, $total)
       - name: Build the rooted SFTP harness
         shell: pwsh
         run: |
