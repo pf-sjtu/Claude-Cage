@@ -14,11 +14,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
-      PORT_COMMIT: a3b2a07f0af0238caf36becf8c68e1aa3c285cdc
+      PORT_COMMIT: af17ee142131fdb6b69319082b7e232cf53de7e6
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a3b2a07f0af0238caf36becf8c68e1aa3c285cdc
+          ref: af17ee142131fdb6b69319082b7e232cf53de7e6
           persist-credentials: false
           fetch-depth: 4
       - uses: actions/setup-go@v6
