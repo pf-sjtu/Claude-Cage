@@ -95,8 +95,13 @@ func queryLinkTarget(fh windows.Handle) (string, bool, error) {
 	end := start + int(binary.LittleEndian.Uint16(result[6:8]))
 	if int(result[5]) != len(guestLinkEA) ||
 		string(result[fullEAHeader:start-1]) != guestLinkEA || result[start-1] != 0 ||
-		end <= start || end > len(result) || uintptr(end) > status.Information {
+		end > len(result) || uintptr(end) > status.Information {
 		return "", false, os.ErrInvalid
+	}
+	if end == start {
+		// A named EA query can return a zero-length value for an absent
+		// name when the file has other extended attributes.
+		return "", false, nil
 	}
 	target := string(result[start:end])
 	if strings.ContainsRune(target, 0) {

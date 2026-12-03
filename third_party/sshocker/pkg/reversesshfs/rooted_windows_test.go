@@ -261,6 +261,42 @@ func TestRootedGuestSymlink(t *testing.T) {
 	}
 }
 
+func TestRootedGuestSymlinkKeepsOrdinarySystemFile(t *testing.T) {
+	c, root, h := setupRootedHandlers(t, false)
+	name := filepath.Join(root, "src", "ordinary")
+	parent, base, err := h.openParent(filepath.Join("src", "ordinary"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(parent)
+	ea := []byte{0, 0, 0, 0, 0, 5, 1, 0, 'O', 'T', 'H', 'E', 'R', 0, 'X'}
+	fh, err := ntCreateWithEA(parent, base, windows.FILE_WRITE_EA,
+		windows.FILE_ATTRIBUTE_SYSTEM, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE,
+		windows.OBJ_DONT_REPARSE, ea)
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows.CloseHandle(fh)
+	fi, err := c.Lstat(name)
+	if err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("ordinary SYSTEM file Lstat: %v, %v", fi, err)
+	}
+	if _, err := c.ReadDir(filepath.Dir(name)); err != nil {
+		t.Fatalf("directory listing with an ordinary SYSTEM file: %v", err)
+	}
+	file, err := c.OpenFile(name, os.O_WRONLY|os.O_TRUNC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.Write([]byte("ordinary content"))
+	if closeErr := file.Close(); writeErr != nil || closeErr != nil {
+		t.Fatalf("write or close: %v, %v", writeErr, closeErr)
+	}
+	if got, err := os.ReadFile(name); err != nil || string(got) != "ordinary content" {
+		t.Fatalf("ordinary SYSTEM file content: %q, %v", got, err)
+	}
+}
+
 func TestRootedChownPresentedOwner(t *testing.T) {
 	c, root, h := setupRootedHandlers(t, false)
 	owner := Owner{UID: 1000, GID: 1000}
