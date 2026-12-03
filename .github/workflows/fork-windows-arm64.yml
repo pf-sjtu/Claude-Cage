@@ -100,6 +100,8 @@ jobs:
         with:
           msystem: CLANGARM64
           update: true
+          # Some hosted images lack paccache after setup; QEMU has its own cache.
+          cache: false
           install: >-
             make patch diffutils git tar gzip findutils curl
             mingw-w64-clang-aarch64-clang
