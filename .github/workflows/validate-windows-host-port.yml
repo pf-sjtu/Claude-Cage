@@ -65,3 +65,26 @@ jobs:
         with:
           name: rooted-sftp-${{ runner.arch }}
           path: ${{ runner.temp }}/harness.exe
+
+  linux-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check formatting and the Linux SFTP path
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=third_party/sshocker/pkg/reversesshfs
+          unformatted=$(gofmt -l "$dir"/guestlink_*.go "$dir"/rooted.go "$dir"/rooted_windows{,_test}.go)
+          if [[ -n "$unformatted" ]]; then
+            gofmt -d "$dir"/guestlink_*.go "$dir"/rooted.go "$dir"/rooted_windows{,_test}.go
+            exit 1
+          fi
+          go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs
