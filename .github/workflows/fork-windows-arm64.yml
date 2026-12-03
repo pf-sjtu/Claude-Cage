@@ -59,6 +59,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not clone the release.' }
           if ((git -C $env:CAGE_SOURCE rev-parse HEAD) -cne $env:SOURCE_COMMIT) { throw 'Upstream tag changed during the run.' }
           New-Item -ItemType Directory -Path $env:CAGE_TEMP, $env:CAGE_QEMU_BUILD_ROOT | Out-Null
+      - name: Apply Windows guest symlink support
+        shell: pwsh
+        run: |
+          $patch = (Resolve-Path 'fork/windows-arm64/overlays/windows-guest-symlinks.patch').Path
+          git -C $env:CAGE_SOURCE apply --reverse --check $patch 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Output 'The upstream release already contains the guest symlink patch.'
+          } else {
+            git -C $env:CAGE_SOURCE apply --check $patch
+            if ($LASTEXITCODE -ne 0) { throw 'Refresh the Windows guest symlink patch for this upstream release.' }
+            git -C $env:CAGE_SOURCE apply $patch
+            if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Windows guest symlink patch.' }
+          }
       - name: Apply ARM64 port
         shell: pwsh
         run: python ./fork/windows-arm64/port.py $env:CAGE_SOURCE
@@ -66,6 +79,15 @@ jobs:
         with:
           go-version-file: C:\CageSource\tools\tailnet\go.mod
           cache: false
+      - name: Test guest symlinks on native Windows ARM64
+        shell: pwsh
+        working-directory: C:\CageSource
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CGO_ENABLED = '0'
+          $env:TEMP = $env:CAGE_TEMP
+          $env:TMP = $env:CAGE_TEMP
+          go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs
       - uses: actions/setup-node@v4
         with:
           node-version: 24
