@@ -1,0 +1,48 @@
+name: Validate Windows guest symlinks
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-guest-symlink]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test the Windows rooted SFTP server
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CGO_ENABLED = '0'
+          $env:TEMP = Join-Path $env:SystemDrive "cage-sftp-tests-$env:GITHUB_RUN_ID"
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+          go env GOOS GOARCH
+          go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs
+      - name: Build the rooted SFTP harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Copy-Item tests/sftp/testdata/harness/harness_export.go third_party/sshocker/pkg/reversesshfs/
+          $env:CGO_ENABLED = '0'
+          go build -o "$env:RUNNER_TEMP/harness.exe" ./tests/sftp/testdata/harness/main.go
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rooted-sftp-${{ runner.arch }}
+          path: ${{ runner.temp }}/harness.exe
