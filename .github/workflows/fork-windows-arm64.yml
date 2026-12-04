@@ -1,91 +1,68 @@
-name: Trace Cage Windows ARM64 startup
+name: Trace the release installer's exact file operations
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  diagnose:
+  probe:
     runs-on: windows-11-arm
-    timeout-minutes: 20
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           repository: Lee-xeo/Claude-Cage
           ref: 155b8b9206f9a1cd4005e23e6df000c1beab4622
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: pf-sjtu/Claude-Cage
-          ref: af830407eaf69d63e95071d3cad6a2a4c3710845
-          path: .diagnostic-fork
-          persist-credentials: false
-      - name: Apply the same ARM64 port as the released installer
+      - name: Install the release compiler
         shell: pwsh
-        run: |
-          python .diagnostic-fork/fork/windows-arm64/port.py .
-          if ($LASTEXITCODE -ne 0) { throw 'ARM64 port did not apply.' }
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: tools/tailnet/go.mod
-          cache: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
-      - name: Generate official embedded workbench assets
+        run: ./scripts/install-nsis.ps1 -Destination $env:RUNNER_TEMP
+      - name: Compile exact installer file operations
         shell: pwsh
-        run: |
-          npm.cmd --prefix ui ci --no-audit --no-fund
-          npm.cmd run --prefix ui build
-      - name: Add startup error context
-        shell: pwsh
+        working-directory: packaging/windows
         run: |
           @'
-          from pathlib import Path
-
-          def annotate(path, function, end, labels):
-              file = Path(path)
-              source = file.read_text(encoding="utf-8")
-              start = source.index(function)
-              stop = source.index(end, start + len(function)) if end else len(source)
-              body = source[start:stop]
-              marker = "return err\n"
-              cursor = 0
-              for label in labels:
-                  position = body.index(marker, cursor)
-                  replacement = f'return fmt.Errorf("{label}: %w", err)\n'
-                  body = body[:position] + replacement + body[position + len(marker):]
-                  cursor = position + len(replacement)
-              source = source[:start] + body + source[stop:]
-              if '"fmt"' not in source:
-                  source = source.replace("import (\n", 'import (\n\t"fmt"\n', 1)
-              file.write_text(source, encoding="utf-8")
-
-          annotate("internal/workbench/server.go", "func serve(", "// Holding the lock", [
-              "clean diagnostic store",
-              "protect profile directory",
-              "open controller lock",
-              # The contention branch returns errors.New before the other
-              # annotated returns, so stop this range before that branch.
-          ])
-          annotate("internal/diagnostics/store.go", "func (s *Store) withLock(", "func privateFile(", [
-              "protect diagnostic directory", "open diagnostic lock", "take diagnostic lock",
-          ])
-          '@ | python -
-          if ($LASTEXITCODE -ne 0) { throw 'Could not annotate the exact source.' }
-          gofmt -w internal/workbench/server.go internal/diagnostics/store.go
-      - name: Compile diagnostic controller
-        shell: pwsh
-        env:
-          GOOS: windows
-          GOARCH: arm64
-          CGO_ENABLED: '0'
-        run: |
-          go build -trimpath -tags external_hcs,external_wsl2 -o cage-diagnostic.exe ./cmd/cage
-          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic CLI build failed.' }
-          Get-FileHash -Algorithm SHA256 -LiteralPath cage-diagnostic.exe
+          Unicode true
+          Name "Cage target file-call probe"
+          OutFile "cage-nsis-target-probe.exe"
+          InstallDir "$LOCALAPPDATA\Programs\CageARM64"
+          RequestExecutionLevel user
+          SilentInstall silent
+          !include LogicLib.nsh
+          !include FileFunc.nsh
+          !include CageInstallerDirectory.nsh
+          !macro TestFile FILE
+            ${If} ${FileExists} "$INSTDIR${FILE}"
+              System::Call 'kernel32::CreateFileW(w "$INSTDIR${FILE}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p .r0 ?e'
+              Pop $2
+              FileWrite $8 "${FILE} return=$0 error=$2$\r$\n"
+              ${If} $0 != -1
+                System::Call 'kernel32::CloseHandle(p r0)'
+              ${EndIf}
+            ${Else}
+              FileWrite $8 "${FILE} does not exist$\r$\n"
+            ${EndIf}
+          !macroend
+          Section
+            FileOpen $8 "$EXEDIR\cage-nsis-target-result.txt" w
+            !insertmacro TestFile "Cage.exe"
+            !insertmacro TestFile "resources\cage.exe"
+            !insertmacro TestFile "resources\mihomo.exe"
+            !insertmacro TestFile "resources\runtime\qemu\qemu-system-aarch64.exe"
+            ${GetParent} "$INSTDIR" $0
+            !insertmacro CreateCageStage "$0" $1
+            ${If} $1 != ""
+              FileWrite $8 "CreateCageStage succeeded$\r$\n"
+              RMDir "$1"
+            ${Else}
+              FileWrite $8 "CreateCageStage failed$\r$\n"
+            ${EndIf}
+            FileClose $8
+          SectionEnd
+          '@ | Set-Content -LiteralPath probe.nsi -Encoding utf8
+          makensis.exe /V2 probe.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'Could not compile the installer probe' }
       - uses: actions/upload-artifact@v4
         with:
-          name: cage-arm64-startup-diagnostic
-          path: cage-diagnostic.exe
+          name: cage-nsis-target-probe
+          path: packaging/windows/cage-nsis-target-probe.exe
           if-no-files-found: error
