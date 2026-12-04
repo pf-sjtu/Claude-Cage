@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: '17 4 * * *'
+    - cron: '17 */6 * * *'
 
 permissions:
   contents: read
@@ -21,6 +21,7 @@ jobs:
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       commit: ${{ steps.release.outputs.commit }}
+      release_tag: ${{ steps.release.outputs.release_tag }}
       published: ${{ steps.release.outputs.published }}
     steps:
       - id: release
@@ -34,8 +35,20 @@ jobs:
           [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           commit=$(gh api "repos/$upstream/commits/$tag" --jq .sha)
           [[ $commit =~ ^[a-f0-9]{40}$ ]]
-          published=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq "any(.[]; .tagName == \"arm64-preview-$tag\" and (.isDraft | not))")
-          printf 'tag=%s\ncommit=%s\npublished=%s\n' "$tag" "$commit" "$published" >> "$GITHUB_OUTPUT"
+          release_tag="arm64-preview-$tag"
+
+          # PR #1470 shipped v0.2.5 startup repairs without moving the stable tag.
+          if [[ $tag == v0.2.5 ]]; then
+            repair=155b8b9206f9a1cd4005e23e6df000c1beab4622
+            ancestry=$(gh api "repos/$upstream/compare/$commit...$repair" --jq .status)
+            [[ $ancestry == ahead || $ancestry == identical ]]
+            commit=$repair
+            release_tag+="-repair-155b8b92"
+          fi
+
+          published=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq "any(.[]; .tagName == \"$release_tag\" and (.isDraft | not))")
+          printf 'tag=%s\ncommit=%s\nrelease_tag=%s\npublished=%s\n' "$tag" "$commit" "$release_tag" "$published" >> "$GITHUB_OUTPUT"
+          printf 'Upstream %s at %s, preview %s, already published: %s\n' "$tag" "$commit" "$release_tag" "$published"
 
   build:
     needs: source
@@ -55,9 +68,12 @@ jobs:
       - name: Check out the upstream release on the system drive
         shell: pwsh
         run: |
-          git -c core.symlinks=true clone --depth 1 --branch $env:SOURCE_TAG https://github.com/Lee-xeo/Claude-Cage.git $env:CAGE_SOURCE
-          if ($LASTEXITCODE -ne 0) { throw 'Could not clone the release.' }
-          if ((git -C $env:CAGE_SOURCE rev-parse HEAD) -cne $env:SOURCE_COMMIT) { throw 'Upstream tag changed during the run.' }
+          $PSNativeCommandUseErrorActionPreference = $true
+          git init --quiet $env:CAGE_SOURCE
+          git -C $env:CAGE_SOURCE config core.symlinks true
+          git -C $env:CAGE_SOURCE fetch --quiet --depth 1 https://github.com/Lee-xeo/Claude-Cage.git $env:SOURCE_COMMIT
+          git -C $env:CAGE_SOURCE checkout --quiet --detach FETCH_HEAD
+          if ((git -C $env:CAGE_SOURCE rev-parse HEAD) -cne $env:SOURCE_COMMIT) { throw 'Unexpected upstream source commit.' }
           New-Item -ItemType Directory -Path $env:CAGE_TEMP, $env:CAGE_QEMU_BUILD_ROOT | Out-Null
       - name: Apply Windows guest symlink support
         shell: pwsh
@@ -88,6 +104,20 @@ jobs:
           $env:TEMP = $env:CAGE_TEMP
           $env:TMP = $env:CAGE_TEMP
           go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs -run 'TestRooted(GuestSymlink|FstatFsetstatAfterRename|AllowsNormalOperations|DeniesProtectedWrites|Readonly)'
+      - name: Test host mode and guest software startup regressions
+        shell: pwsh
+        working-directory: C:\CageSource
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CGO_ENABLED = '0'
+          $env:TEMP = $env:CAGE_TEMP
+          $env:TMP = $env:CAGE_TEMP
+          $hostTests = go test ./internal/workbench -list 'Test.*Host(Tool|Mode)'
+          if (-not ($hostTests -match '^Test')) { throw 'No host mode tests matched.' }
+          go test -count=1 -v ./internal/workbench -run 'Test.*Host(Tool|Mode)'
+          $guestTests = go test ./internal/cage -list 'Test.*Guest.*(Manifest|Version|Inventory|Cleanup)'
+          if (-not ($guestTests -match '^Test')) { throw 'No guest software tests matched.' }
+          go test -count=1 -v ./internal/cage -run 'Test.*Guest.*(Manifest|Version|Inventory|Cleanup)'
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -225,12 +255,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           UPSTREAM_TAG: ${{ needs.source.outputs.tag }}
+          PREVIEW_TAG: ${{ needs.source.outputs.release_tag }}
           UPSTREAM_COMMIT: ${{ needs.source.outputs.commit }}
         shell: bash
         run: |
           set -euo pipefail
           (cd release && sed 's/\r$//' SHA256SUMS | sha256sum --check --strict)
-          tag="arm64-preview-$UPSTREAM_TAG"
+          tag="$PREVIEW_TAG"
           published=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq "any(.[]; .tagName == \"$tag\" and (.isDraft | not))")
           if [[ $published == true ]]; then exit 0; fi
           asset="Cage-${UPSTREAM_TAG#v}-windows-arm64-setup-unsigned.exe"
