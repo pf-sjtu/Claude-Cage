@@ -1,280 +1,80 @@
-name: Windows ARM64 build
+name: Trace Cage Windows ARM64 startup
 on:
   workflow_dispatch:
-    inputs:
-      rebuild:
-        description: Rebuild an already published upstream release for testing
-        type: boolean
-        default: false
-  schedule:
-    - cron: '17 */6 * * *'
-
 permissions:
   contents: read
-concurrency:
-  group: fork-windows-arm64-release
-  cancel-in-progress: false
-
 jobs:
-  source:
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
-      commit: ${{ steps.release.outputs.commit }}
-      release_tag: ${{ steps.release.outputs.release_tag }}
-      published: ${{ steps.release.outputs.published }}
-    steps:
-      - id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          upstream=Lee-xeo/Claude-Cage
-          tag=$(gh api "repos/$upstream/releases/latest" --jq .tag_name)
-          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          commit=$(gh api "repos/$upstream/commits/$tag" --jq .sha)
-          [[ $commit =~ ^[a-f0-9]{40}$ ]]
-          release_tag="arm64-preview-$tag"
-
-          # PR #1470 shipped v0.2.5 startup repairs without moving the stable tag.
-          if [[ $tag == v0.2.5 ]]; then
-            repair=155b8b9206f9a1cd4005e23e6df000c1beab4622
-            ancestry=$(gh api "repos/$upstream/compare/$commit...$repair" --jq .status)
-            [[ $ancestry == ahead || $ancestry == identical ]]
-            commit=$repair
-            release_tag+="-repair-155b8b92"
-          fi
-
-          published=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq "any(.[]; .tagName == \"$release_tag\" and (.isDraft | not))")
-          printf 'tag=%s\ncommit=%s\nrelease_tag=%s\npublished=%s\n' "$tag" "$commit" "$release_tag" "$published" >> "$GITHUB_OUTPUT"
-          printf 'Upstream %s at %s, preview %s, already published: %s\n' "$tag" "$commit" "$release_tag" "$published"
-
-  build:
-    needs: source
-    if: inputs.rebuild || needs.source.outputs.published != 'true'
+  diagnose:
     runs-on: windows-11-arm
-    timeout-minutes: 70
-    env:
-      CAGE_SOURCE: C:\CageSource
-      CAGE_TEMP: C:\CageTemp
-      CAGE_QEMU_BUILD_ROOT: C:\CageQemu
-      SOURCE_TAG: ${{ needs.source.outputs.tag }}
-      SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: Lee-xeo/Claude-Cage
+          ref: 155b8b9206f9a1cd4005e23e6df000c1beab4622
           persist-credentials: false
-      - name: Check out the upstream release on the system drive
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          git init --quiet $env:CAGE_SOURCE
-          git -C $env:CAGE_SOURCE config core.symlinks true
-          git -C $env:CAGE_SOURCE fetch --quiet --depth 1 https://github.com/Lee-xeo/Claude-Cage.git $env:SOURCE_COMMIT
-          git -C $env:CAGE_SOURCE checkout --quiet --detach FETCH_HEAD
-          if ((git -C $env:CAGE_SOURCE rev-parse HEAD) -cne $env:SOURCE_COMMIT) { throw 'Unexpected upstream source commit.' }
-          New-Item -ItemType Directory -Path $env:CAGE_TEMP, $env:CAGE_QEMU_BUILD_ROOT | Out-Null
-      - name: Apply Windows guest symlink support
-        shell: pwsh
-        run: |
-          $patch = (Resolve-Path 'fork/windows-arm64/overlays/windows-guest-symlinks.patch').Path
-          git -C $env:CAGE_SOURCE apply --reverse --check $patch 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Output 'The upstream release already contains the guest symlink patch.'
-          } else {
-            git -C $env:CAGE_SOURCE apply --check $patch
-            if ($LASTEXITCODE -ne 0) { throw 'Refresh the Windows guest symlink patch for this upstream release.' }
-            git -C $env:CAGE_SOURCE apply $patch
-            if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Windows guest symlink patch.' }
-          }
-      - name: Apply ARM64 port
-        shell: pwsh
-        run: python ./fork/windows-arm64/port.py $env:CAGE_SOURCE
       - uses: actions/setup-go@v6
         with:
-          go-version-file: C:\CageSource\tools\tailnet\go.mod
+          go-version-file: tools/tailnet/go.mod
           cache: false
-      - name: Test guest symlinks on native Windows ARM64
-        shell: pwsh
-        working-directory: C:\CageSource
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $env:CGO_ENABLED = '0'
-          $env:TEMP = $env:CAGE_TEMP
-          $env:TMP = $env:CAGE_TEMP
-          go test -count=1 -v github.com/lima-vm/sshocker/pkg/reversesshfs -run 'TestRooted(GuestSymlink|FstatFsetstatAfterRename|AllowsNormalOperations|DeniesProtectedWrites|Readonly)'
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: C:\CageSource\global.json
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
-      - name: Prepare workbench assets for native Go tests
+      - name: Generate official embedded workbench assets
         shell: pwsh
-        working-directory: C:\CageSource
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
           npm.cmd --prefix ui ci --no-audit --no-fund
           npm.cmd run --prefix ui build
-      - name: Test host mode and guest software startup regressions
+      - name: Add startup error context
         shell: pwsh
-        working-directory: C:\CageSource
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $env:CGO_ENABLED = '0'
-          $env:TEMP = $env:CAGE_TEMP
-          $env:TMP = $env:CAGE_TEMP
-          $hostTests = go test ./internal/workbench -list 'Test.*Host(Tool|Mode)'
-          if (-not ($hostTests -match '^Test')) { throw 'No host mode tests matched.' }
-          go test -count=1 -v ./internal/workbench -run 'Test.*Host(Tool|Mode)'
-          $guestTests = go test ./internal/cage -list 'Test.*Guest.*(Manifest|Version|Inventory|Cleanup)'
-          if (-not ($guestTests -match '^Test')) { throw 'No guest software tests matched.' }
-          go test -count=1 -v ./internal/cage -run 'Test.*Guest.*(Manifest|Version|Inventory|Cleanup)'
-      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
-        id: msys
-        with:
-          msystem: CLANGARM64
-          update: true
-          # Some hosted images lack paccache after setup; QEMU has its own cache.
-          cache: false
-          install: >-
-            make patch diffutils git tar gzip findutils curl
-            mingw-w64-clang-aarch64-clang
-            mingw-w64-clang-aarch64-glib2
-            mingw-w64-clang-aarch64-pixman
-            mingw-w64-clang-aarch64-libslirp
-            mingw-w64-clang-aarch64-dtc
-            mingw-w64-clang-aarch64-ninja
-            mingw-w64-clang-aarch64-python
-            mingw-w64-clang-aarch64-pkgconf
-      - name: Install the checksum-pinned installer compiler
-        shell: pwsh
-        working-directory: C:\CageSource
-        run: ./scripts/install-nsis.ps1 -Destination $env:RUNNER_TEMP
-      - uses: actions/cache/restore@v4
-        id: qemu-cache
-        with:
-          path: C:\CageSource\_output\windows-deps\qemu-runtimes
-          key: fork-qemu-arm64-v1-${{ needs.source.outputs.commit }}-${{ hashFiles('fork/windows-arm64/port.py', 'fork/windows-arm64/*.patch') }}
-          restore-keys: |
-            fork-qemu-arm64-v1-${{ needs.source.outputs.commit }}-
-      - name: Compile and verify the native QEMU runtime
-        timeout-minutes: 35
-        shell: pwsh
-        working-directory: C:\CageSource
-        env:
-          CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
-        run: |
-          $env:RUNNER_TEMP = $env:CAGE_TEMP
-          ./scripts/build-qemu-windows.ps1 -UseFingerprintCache
-      - uses: actions/cache/save@v4
-        if: steps.qemu-cache.outputs.cache-hit != 'true'
-        with:
-          path: C:\CageSource\_output\windows-deps\qemu-runtimes
-          key: fork-qemu-arm64-v1-${{ needs.source.outputs.commit }}-${{ hashFiles('fork/windows-arm64/port.py', 'fork/windows-arm64/*.patch') }}
-      - name: Collect matching QEMU and firmware sources
-        timeout-minutes: 20
-        shell: pwsh
-        working-directory: C:\CageSource
-        env:
-          CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
-        run: |
-          $env:RUNNER_TEMP = $env:CAGE_TEMP
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            try {
-              ./scripts/prepare-qemu-release.ps1
-              break
-            } catch {
-              if ($attempt -eq 3) { throw }
-              Write-Warning "Corresponding-source collection attempt $attempt failed: $($_.Exception.Message)"
-              Start-Sleep -Seconds (5 * $attempt)
-            }
-          }
-      - name: Build and package Cage
-        shell: pwsh
-        working-directory: C:\CageSource
-        env:
-          CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
-        run: |
-          $env:RUNNER_TEMP = $env:CAGE_TEMP
-          if ((Get-Content VERSION -Raw).Trim() -cne $env:SOURCE_TAG.Substring(1)) { throw 'VERSION differs from the upstream release tag.' }
-          ./scripts/package-windows.ps1 -OutputDirectory C:\CageSource\_output\fork-release -QemuSourceArchive C:\CageSource\_output\windows-qemu-sources\full-source.tar.gz
-      - name: Validate native runtime and updater
-        shell: pwsh
-        working-directory: C:\CageSource
-        env:
-          CAGE_MSYS2_ROOT: ${{ steps.msys.outputs.msys2-location }}
-        run: |
-          $env:RUNNER_TEMP = $env:CAGE_TEMP
-          go test ./internal/guestos ./internal/appupdate/...
-          if ($LASTEXITCODE -ne 0) { throw 'ARM64 runtime or update tests failed.' }
-          $app = 'C:\CageSource\_output\windows-arm64\app'
-          foreach ($relative in @('Cage.exe','resources/cage.exe','resources/mihomo.exe','resources/runtime/openssh/ssh.exe','resources/runtime/qemu/qemu-system-aarch64.exe','resources/runtime/qemu/qemu-img.exe')) {
-            $stream = [IO.File]::OpenRead((Join-Path $app $relative))
-            try {
-              $reader = [IO.BinaryReader]::new($stream)
-              $stream.Position = 0x3c
-              $stream.Position = $reader.ReadInt32()
-              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xaa64) {
-                throw "$relative is not a native ARM64 PE executable."
-              }
-            } finally { $stream.Dispose() }
-          }
-          $accel = & "$app/resources/runtime/qemu/qemu-system-aarch64.exe" -accel help
-          if ($LASTEXITCODE -ne 0 -or $accel -notcontains 'whpx') { throw 'ARM64 QEMU lacks WHPX.' }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cage-windows-arm64-preview
-          path: C:\CageSource\_output\fork-release\*
-          if-no-files-found: error
-      - name: Test installation, rollback, shortcuts and uninstall
-        shell: pwsh
-        working-directory: C:\CageSource
-        run: |
-          $env:RUNNER_TEMP = $env:CAGE_TEMP
-          $installer = "C:\CageSource\_output\fork-release\Cage-$($env:SOURCE_TAG.Substring(1))-windows-arm64-setup-unsigned.exe"
-          ./scripts/test-windows-install.ps1 -Installer $installer
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: cage-arm64-build-logs
-          path: |
-            C:\CageQemu\**\compiler-preflight.log
-            C:\CageQemu\**\config.log
-            C:\CageQemu\**\meson-log.txt
-            C:\CageTemp\**\smoke.json
-            C:\CageTemp\**\events.jsonl
+          @'
+          from pathlib import Path
 
-  publish-preview:
-    needs: [source, build]
-    if: github.repository == 'pf-sjtu/Claude-Cage' && github.ref_name == github.event.repository.default_branch && needs.source.outputs.published != 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: cage-windows-arm64-preview
-          path: release
-      - name: Verify and publish the unsigned preview
+          def annotate(path, function, end, labels):
+              file = Path(path)
+              source = file.read_text(encoding="utf-8")
+              start = source.index(function)
+              stop = source.index(end, start + len(function)) if end else len(source)
+              body = source[start:stop]
+              marker = "return err\n"
+              cursor = 0
+              for label in labels:
+                  position = body.index(marker, cursor)
+                  replacement = f'return fmt.Errorf("{label}: %w", err)\n'
+                  body = body[:position] + replacement + body[position + len(marker):]
+                  cursor = position + len(replacement)
+              source = source[:start] + body + source[stop:]
+              if '"fmt"' not in source:
+                  source = source.replace("import (\n", 'import (\n\t"fmt"\n', 1)
+              file.write_text(source, encoding="utf-8")
+
+          annotate("internal/workbench/server.go", "func serve(", "// Holding the lock", [
+              "clean diagnostic store",
+              "protect profile directory",
+              "open controller lock",
+              # The contention branch returns errors.New before the other
+              # annotated returns, so stop this range before that branch.
+          ])
+          annotate("internal/diagnostics/store.go", "func (s *Store) withLock(", "func privateFile(", [
+              "protect diagnostic directory", "open diagnostic lock", "take diagnostic lock",
+          ])
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Could not annotate the exact source.' }
+          gofmt -w internal/workbench/server.go internal/diagnostics/store.go
+      - name: Compile diagnostic controller
+        shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
-          UPSTREAM_TAG: ${{ needs.source.outputs.tag }}
-          PREVIEW_TAG: ${{ needs.source.outputs.release_tag }}
-          UPSTREAM_COMMIT: ${{ needs.source.outputs.commit }}
-        shell: bash
+          GOOS: windows
+          GOARCH: arm64
+          CGO_ENABLED: '0'
         run: |
-          set -euo pipefail
-          (cd release && sed 's/\r$//' SHA256SUMS | sha256sum --check --strict)
-          tag="$PREVIEW_TAG"
-          published=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq "any(.[]; .tagName == \"$tag\" and (.isDraft | not))")
-          if [[ $published == true ]]; then exit 0; fi
-          asset="Cage-${UPSTREAM_TAG#v}-windows-arm64-setup-unsigned.exe"
-          test -f "release/$asset"
-          test -n "$(find release -name 'qemu-*-windows-full-source.tar.gz' -print -quit)"
-          gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --draft --latest=false --title "Cage $UPSTREAM_TAG Windows ARM64 preview" \
-            --notes "Unsigned preview for manual installation. Upstream source: $UPSTREAM_COMMIT. Built and installation-tested on GitHub's Windows ARM64 runner. WHPX guest boot is not covered by this runner check."
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          go build -trimpath -tags external_hcs,external_wsl2 -o cage-diagnostic.exe ./cmd/cage
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic CLI build failed.' }
+          Get-FileHash -Algorithm SHA256 -LiteralPath cage-diagnostic.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cage-arm64-startup-diagnostic
+          path: cage-diagnostic.exe
+          if-no-files-found: error
