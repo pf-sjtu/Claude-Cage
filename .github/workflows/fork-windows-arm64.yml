@@ -1,66 +1,91 @@
-name: Trace Cage NSIS file calls
+name: Trace Cage Windows ARM64 startup
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  probe:
+  diagnose:
     runs-on: windows-11-arm
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           repository: Lee-xeo/Claude-Cage
           ref: 155b8b9206f9a1cd4005e23e6df000c1beab4622
           persist-credentials: false
-      - name: Install the release compiler
+      - uses: actions/checkout@v4
+        with:
+          repository: pf-sjtu/Claude-Cage
+          ref: af830407eaf69d63e95071d3cad6a2a4c3710845
+          path: .diagnostic-fork
+          persist-credentials: false
+      - name: Apply the same ARM64 port as the released installer
         shell: pwsh
-        run: ./scripts/install-nsis.ps1 -Destination $env:RUNNER_TEMP
-      - name: Compile file-call probe
+        run: |
+          python .diagnostic-fork/fork/windows-arm64/port.py .
+          if ($LASTEXITCODE -ne 0) { throw 'ARM64 port did not apply.' }
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: tools/tailnet/go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+      - name: Generate official embedded workbench assets
+        shell: pwsh
+        run: |
+          npm.cmd --prefix ui ci --no-audit --no-fund
+          npm.cmd run --prefix ui build
+      - name: Add startup error context
         shell: pwsh
         run: |
           @'
-          Unicode true
-          Name "Cage NSIS file-call probe"
-          OutFile "cage-nsis-file-probe.exe"
-          RequestExecutionLevel user
-          SilentInstall silent
-          Section
-            FileOpen $8 "$EXEDIR\cage-nsis-result.txt" w
-            GetTempFileName $1 "$EXEDIR"
-            IfErrors failed
-            StrCpy $0 "unassigned"
-            StrCpy $2 "unassigned"
-            System::Call 'kernel32::CreateFileW(w "$1", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p .r0 ?e'
-            Pop $2
-            FileWrite $8 "CreateFileW return=$0 error=$2$\r$\n"
-            StrCmp $0 "-1" closed
-            StrCmp $0 "unassigned" closed
-            System::Call 'kernel32::CloseHandle(p r0)'
-          closed:
-            Delete "$1"
-            FileWrite $8 "temporary file deleted$\r$\n"
-            StrCpy $9 "unassigned"
-            StrCpy $2 "unassigned"
-            System::Call 'kernel32::CreateDirectoryW(w "$1", p 0) i .r9 ?e'
-            Pop $2
-            FileWrite $8 "CreateDirectoryW return=$9 error=$2$\r$\n"
-            IfFileExists "$1\*.*" 0 +2
-            RMDir "$1"
-            Goto done
-          failed:
-            FileWrite $8 "GetTempFileName failed$\r$\n"
-          done:
-            FileClose $8
-          SectionEnd
-          '@ | Set-Content -LiteralPath probe.nsi -Encoding utf8
-          makensis.exe /V2 probe.nsi
-          if ($LASTEXITCODE -ne 0) { throw 'NSIS probe compilation failed' }
-          $process = Start-Process -FilePath (Resolve-Path -LiteralPath cage-nsis-file-probe.exe).Path -WindowStyle Hidden -PassThru
-          if (-not $process.WaitForExit(30000)) { throw 'NSIS probe timed out on runner' }
-          Get-Content -LiteralPath cage-nsis-result.txt
+          from pathlib import Path
+
+          def annotate(path, function, end, labels):
+              file = Path(path)
+              source = file.read_text(encoding="utf-8")
+              start = source.index(function)
+              stop = source.index(end, start + len(function)) if end else len(source)
+              body = source[start:stop]
+              marker = "return err\n"
+              cursor = 0
+              for label in labels:
+                  position = body.index(marker, cursor)
+                  replacement = f'return fmt.Errorf("{label}: %w", err)\n'
+                  body = body[:position] + replacement + body[position + len(marker):]
+                  cursor = position + len(replacement)
+              source = source[:start] + body + source[stop:]
+              if '"fmt"' not in source:
+                  source = source.replace("import (\n", 'import (\n\t"fmt"\n', 1)
+              file.write_text(source, encoding="utf-8")
+
+          annotate("internal/workbench/server.go", "func serve(", "// Holding the lock", [
+              "clean diagnostic store",
+              "protect profile directory",
+              "open controller lock",
+              # The contention branch returns errors.New before the other
+              # annotated returns, so stop this range before that branch.
+          ])
+          annotate("internal/diagnostics/store.go", "func (s *Store) withLock(", "func privateFile(", [
+              "protect diagnostic directory", "open diagnostic lock", "take diagnostic lock",
+          ])
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Could not annotate the exact source.' }
+          gofmt -w internal/workbench/server.go internal/diagnostics/store.go
+      - name: Compile diagnostic controller
+        shell: pwsh
+        env:
+          GOOS: windows
+          GOARCH: arm64
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath -tags external_hcs,external_wsl2 -o cage-diagnostic.exe ./cmd/cage
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic CLI build failed.' }
+          Get-FileHash -Algorithm SHA256 -LiteralPath cage-diagnostic.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: cage-nsis-file-probe
-          path: cage-nsis-file-probe.exe
+          name: cage-arm64-startup-diagnostic
+          path: cage-diagnostic.exe
           if-no-files-found: error
